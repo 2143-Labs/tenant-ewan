@@ -1,0 +1,13 @@
+# The site name is also every object name, so a preview sets it to
+# demo-pr-<number>. The host follows the catch-all route of the tenant: the
+# InterceptorRoute names it, and the tenant's scale-to-zero HTTPRoute already
+# sends every other *.<tenant>.<domain> host to the interceptor.
+name: demo
+host: demo.ewan.cloud.2143.me
+image:
+  repository: registry.ewan.cloud.2143.me/demo
+  # Empty on purpose: the Application passes the tag, and a preview passes the
+  # PR head sha, so a chart that renders without one is an error.
+  tag: ""
+# Idle seconds before KEDA scales the pod back to zero.
+idleSeconds: 300

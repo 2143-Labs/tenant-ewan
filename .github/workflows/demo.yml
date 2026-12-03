@@ -1,0 +1,85 @@
+# Builds the demo image on every change under site/, and, on main, writes the
+# new tag into deploy/demo.yaml. A PR whose workflow run succeeds gets the
+# `preview` label, which the ApplicationSet in deploy/demo.yaml turns into a
+# preview Application.
+name: demo
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/demo.yml"]
+  pull_request:
+    paths: ["site/**", ".github/workflows/demo.yml"]
+permissions:
+  contents: write
+  id-token: write
+  pull-requests: write
+  issues: write
+concurrency:
+  group: "demo-${{ github.ref }}"
+  cancel-in-progress: false
+jobs:
+  image:
+    # A fork has no write token and cannot mint an OpenBao token: its PR stays
+    # without an image and without the preview label.
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    env:
+      # On a PR, build and tag the head commit, not the merge commit.
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      ROLE: ${{ github.event_name == 'pull_request' && 'demo-pr' || 'demo-main' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.SHA }}
+      - uses: docker/setup-buildx-action@v4
+      # Log in to OpenBao with this job's GitHub OIDC token, read the push
+      # credentials from kv/registry, and log Docker in. OpenBao accepts only
+      # this repository's main branch (demo-main) and pull requests (demo-pr).
+      - name: registry-login
+        env:
+          BAO: https://bao.cloud.2143.me/v1/t-ewan
+          ROLE: ${{ env.ROLE }}
+          AUD: https://bao.cloud.2143.me
+        run: |
+          set -euo pipefail
+          jwt=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUD" | jq -r .value)
+          echo "::add-mask::$jwt"
+          tok=$(jq -n --arg role "$ROLE" --arg jwt "$jwt" '{role: $role, jwt: $jwt}' |
+            curl -sSf -X POST --data @- "$BAO/auth/github-actions/login" | jq -r .auth.client_token)
+          echo "::add-mask::$tok"
+          reg=$(curl -sSf -H "X-Vault-Token: $tok" "$BAO/kv/data/registry")
+          pass=$(jq -r .data.data.pushPassword <<<"$reg")
+          echo "::add-mask::$pass"
+          docker login "$(jq -r .data.data.registry <<<"$reg")" \
+            -u "$(jq -r .data.data.pushUser <<<"$reg")" --password-stdin <<<"$pass"
+          curl -sSf -X POST -H "X-Vault-Token: $tok" "$BAO/auth/token/revoke-self" >/dev/null
+      - uses: docker/build-push-action@v7
+        with:
+          context: site
+          platforms: linux/amd64
+          # A full sha tag; the image is only ever pulled by tag, and the extra
+          # index blobs would only slow the pull.
+          provenance: false
+          sbom: false
+          push: true
+          tags: registry.ewan.cloud.2143.me/demo:${{ env.SHA }}
+      - name: deploy
+        if: github.event_name == 'push'
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git checkout -B deploy origin/main
+          sed -i -E "s|(value: \")[0-9a-f]+(\" # image tag)|\1${SHA}\2|" deploy/demo.yaml
+          grep -q "$SHA" deploy/demo.yaml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "deploy: demo ${SHA} [skip ci]"
+          git push origin HEAD:main
+      - name: preview label
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh label create preview --color 0e8a16 --description "Deploy a preview" --force
+          gh pr edit "${{ github.event.pull_request.number }}" --add-label preview

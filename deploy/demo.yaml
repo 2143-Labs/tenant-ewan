@@ -1,0 +1,78 @@
+# The demo site at demo.ewan.cloud.2143.me (chart in apps/demo). The image tag
+# is the commit sha .github/workflows/demo.yml pushed and then wrote below.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: demo
+  namespace: t-ewan-argo
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: ewan
+  source:
+    repoURL: https://github.com/2143-Labs/tenant-ewan.git
+    targetRevision: main
+    path: apps/demo
+    helm:
+      parameters:
+        - name: image.tag
+          value: "0000000" # image tag, written by .github/workflows/demo.yml
+          forceString: true
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: t-ewan-web
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    retry: {limit: 5, refresh: true}
+---
+# One preview per PR carrying the `preview` label, which the workflow adds to
+# same-repo PRs. The manifests come from main; only the image comes from the PR
+# (its head sha). Removing the PR (or the label) removes the preview.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: demo-previews
+  namespace: t-ewan-argo
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  goTemplate: true
+  goTemplateOptions: ["missingkey=error"]
+  generators:
+    - pullRequest:
+        github:
+          owner: 2143-Labs
+          repo: tenant-ewan
+          appSecretName: github-app-2143-labs
+          labels:
+            - preview
+        # Polling; there is no webhook from GitHub into the cluster.
+        requeueAfterSeconds: 120
+  template:
+    metadata:
+      name: "demo-pr-{{ .number }}"
+      finalizers:
+        - resources-finalizer.argocd.argoproj.io
+    spec:
+      project: ewan
+      source:
+        repoURL: https://github.com/2143-Labs/tenant-ewan.git
+        targetRevision: main
+        path: apps/demo
+        helm:
+          parameters:
+            - name: name
+              value: "demo-pr-{{ .number }}"
+              forceString: true
+            - name: host
+              value: "demo-{{ .number }}.ewan.cloud.2143.me"
+              forceString: true
+            - name: image.tag
+              value: "{{ .head_sha }}"
+              forceString: true
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: t-ewan-web
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}
+        retry: {limit: 5, refresh: true}
