@@ -16,7 +16,7 @@ spec:
     helm:
       parameters:
         - name: image.tag
-          value: "0000000" # image tag, written by .github/workflows/demo.yml
+          value: "41f038802168527ae5b4dbedb36943c9d489c1f9" # image tag, written by .github/workflows/demo.yml
           forceString: true
   destination:
     server: https://kubernetes.default.svc
