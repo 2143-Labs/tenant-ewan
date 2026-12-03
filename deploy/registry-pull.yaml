@@ -1,0 +1,28 @@
+# Pull Secret for registry.ewan.cloud.2143.me (README, "Private registry").
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: registry-pull
+  namespace: t-ewan-web
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    name: openbao
+    kind: SecretStore
+  target:
+    name: registry-pull
+    creationPolicy: Owner
+    template:
+      type: kubernetes.io/dockerconfigjson
+      engineVersion: v2
+      data:
+        .dockerconfigjson: '{"auths":{"registry.ewan.cloud.2143.me":{"auth":"{{ printf "%s:%s" .user .password | b64enc }}"}}}'
+  data:
+    - secretKey: user
+      remoteRef:
+        key: registry
+        property: pullUser
+    - secretKey: password
+      remoteRef:
+        key: registry
+        property: pullPassword

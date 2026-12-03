@@ -1,0 +1,99 @@
+# A scale-to-zero static site. No `replicas`: KEDA owns the replica count, and
+# starts at zero (ScaledObject below). No namespace anywhere: the Application
+# decides it, so the same chart serves production and a preview.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app: {{ .Values.name }}
+spec:
+  selector:
+    matchLabels:
+      app: {{ .Values.name }}
+  template:
+    metadata:
+      labels:
+        app: {{ .Values.name }}
+    spec:
+      imagePullSecrets:
+        - name: registry-pull
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: {{ .Values.name }}
+          image: "{{ .Values.image.repository }}:{{ required "image.tag is required" .Values.image.tag }}"
+          ports:
+            - containerPort: 8080
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          # A cold start is a request held by the interceptor, so the pod must
+          # report ready quickly once it is up.
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8080
+            periodSeconds: 2
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app: {{ .Values.name }}
+spec:
+  selector:
+    app: {{ .Values.name }}
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+# Claims this one hostname on the KEDA HTTP add-on's interceptor. Every other
+# *.<tenant>.<domain> host is already routed to the interceptor by the tenant's
+# scale-to-zero catch-all route.
+apiVersion: http.keda.sh/v1beta1
+kind: InterceptorRoute
+metadata:
+  name: {{ .Values.name }}
+spec:
+  target:
+    service: {{ .Values.name }}
+    port: 80
+  rules:
+    - hosts:
+        - {{ .Values.host }}
+  scalingMetric:
+    concurrency:
+      targetValue: 100
+  timeouts:
+    # Build and start take a moment on a fresh node; the interceptor holds the
+    # first request instead of answering 504.
+    readiness: 60s
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ .Values.name }}
+  labels:
+    app: {{ .Values.name }}
+spec:
+  scaleTargetRef:
+    name: {{ .Values.name }}
+  minReplicaCount: 0
+  maxReplicaCount: 1
+  cooldownPeriod: {{ int .Values.idleSeconds }}
+  triggers:
+    - type: external-push
+      metadata:
+        scalerAddress: keda-add-ons-http-external-scaler.keda:9090
+        interceptorRoute: {{ .Values.name }}
